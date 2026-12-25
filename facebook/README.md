@@ -1,0 +1,94 @@
+# FB Power Suite (`facebook/`)
+
+Modularny zestaw narzędzi Tampermonkey dla `https://www.facebook.com/*`.
+
+## Funkcje
+
+- **Blokada autoodświeżania (`anti-refresh.js`)** — nadpisuje `document.visibilityState` / `document.hidden` i zatrzymuje zdarzenia `visibilitychange`, `blur`, `focus` od `document-start`.
+- **Trwała historia w IndexedDB (`db.js`)** — przechowuje mijane posty w bazie `FBPowerSuiteDB` (store `posts`) wraz z typem (`organic`, `suggested`, `ad`).
+- **Klasyfikator postów (`classifier.js`)** — wybiera kontenery postów (`[data-virtualized="false"]` bez Relacji), klasyfikuje reklamy i posty proponowane oraz wyciąga autora, treść i link.
+- **Wideo i linki (`media-links.js`)** — czyści linki z `l.facebook.com` i parametru `fbclid`, blokuje autoplay wideo oraz dodaje przyciski prędkości `1x / 1.5x / 2x`.
+- **Interfejs i eksport (`ui.js`)** — pływający panel w rogu, przełącznik trybu reklam (`Ramka / Ukryj / Wył`), przełącznik szerokiego feedu (`900px`), auto-rozwijanie `Zobacz więcej`, przycisk `MD` na poście, modal historii z wyszukiwarką, statystykami na żywo oraz eksportem do `.md` i `.json`.
+
+## Struktura plików i kolejność ładowania
+
+Pliki muszą być ładowane w dokładnie tej kolejności (`ui.js` korzysta z `window.FBPS.{db, classifier, media}`):
+
+1. `anti-refresh.js` — startuje jako pierwszy na `document-start`
+2. `db.js` — rejestruje `window.FBPS.db`
+3. `classifier.js` — rejestruje `window.FBPS.classifier`
+4. `media-links.js` — rejestruje `window.FBPS.media`
+5. `ui.js` — inicjalizuje interfejs, obserwator DOM i skanowanie postów
+
+Plik `loader.user.js` spina wszystkie 5 modułów przez dyrektywy `@require`.
+
+## Instalacja w Tampermonkey (Chrome)
+
+### 1. Włącz dostęp do lokalnych plików
+
+W Chrome wejdź na `chrome://extensions/` → **Tampermonkey** → **Szczegóły** → włącz **Zezwalaj na dostęp do adresów URL plików** (*Allow access to file URLs*).
+
+### 2. Utwórz skrypt-loader
+
+W panelu Tampermonkey utwórz nowy skrypt, usuń domyślną zawartość i wklej całość z [loader.user.js](loader.user.js):
+
+```javascript
+// ==UserScript==
+// @name         FB Power Suite (Loader)
+// @namespace    browserScripts/facebook
+// @version      0.1.0
+// @description  Modular Facebook feed toolkit (anti-refresh, ad/suggested classifier, IndexedDB history, stats, MD/JSON export, video controls, link cleaner)
+// @match        https://www.facebook.com/*
+// @run-at       document-start
+// @grant        none
+// @require      file:///path/to/browserScripts/facebook/anti-refresh.js
+// @require      file:///path/to/browserScripts/facebook/db.js
+// @require      file:///path/to/browserScripts/facebook/classifier.js
+// @require      file:///path/to/browserScripts/facebook/media-links.js
+// @require      file:///path/to/browserScripts/facebook/ui.js
+// ==/UserScript==
+
+// Podmień /path/to/browserScripts na lokalną ścieżkę do repozytorium
+// lub na https://raw.githubusercontent.com/tborowy/browserScripts/master.
+// Kolejność dyrektyw @require ma znaczenie: ui.js odczytuje moduły
+// z window.FBPS.{db, classifier, media} zarejestrowane przez poprzednie pliki.
+```
+
+Zapisz (`Ctrl+S`) i odśwież kartę Facebooka.
+
+### 3. Opcjonalnie: ładowanie z GitHub Raw (publiczne repozytorium)
+
+Jeśli opublikujesz repozytorium jako publiczne na GitHubie, możesz podmienić ścieżki `file://` w `@require` na `https://raw.githubusercontent.com/...` (do debugowania lepiej jednak pozostać przy `file://` ze względu na cache CDN i Tampermonkey):
+
+```javascript
+// @require      https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/anti-refresh.js
+// @require      https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/db.js
+// @require      https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/classifier.js
+// @require      https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/media-links.js
+// @require      https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/ui.js
+```
+
+## Poprawki z debugowania na żywo
+
+- **`classifier.js`:**
+  - Wykrywanie reklam przez rozwijanie zagnieżdżonych łańcuchów `<svg><use xlink:href="#SvgWml..."/></svg>` (etykieta `Sponsorowane`) oraz selektor `[data-ad-rendering-role^="cta"]`.
+  - Wykrywanie postów proponowanych ograniczone do nagłówka posta (`[data-ad-rendering-role="profile_name"]` i jego kontenera) dla przycisków `Obserwuj` / `Follow` / `Dołącz` / `Join`.
+  - `getPosts()` wymaga obecności `[data-ad-rendering-role="profile_name"]` i odrzuca zagnieżdżone duplikaty oraz widgety (`Osoby, które możesz znać`, `Rolki`, `Relacje`).
+  - Czysta ekstrakcja autora z pierwszego niepustego `<a>` w `profile_name` (bez tooltipu weryfikacji i `· Obserwuj`).
+  - Zachowanie kluczowych parametrów URL (`fbid`, `story_fbid`, `id`, `v`, `set`, `product_id`) w `cleanPostUrl()`, dzięki czemu posty ze zdjęciami nie są gubione jako duplikaty `/photo/`.
+- **`db.js`:**
+  - `FBPowerSuiteDB` w wersji **3** (migracja bez utraty danych) z indeksami `timestamp`, `type` oraz złożonym `type_timestamp`.
+  - Lekkie metody `getCounts()`, `has(key)`, `get(key)`, stronicowanie kursorem `getPage({ type, beforeTimestamp, excludeKeys, limit: 30, query })` oraz `getAllFiltered()` na potrzeby pełnego eksportu `.md`/`.json`.
+- **`ui.js`:**
+  - Natychmiastowe wyświetlanie liczników w panelu bez mrugnięcia `"0"` (cache w `localStorage` `fb_ps_counts_cache` + asynchroniczne odświeżenie z `db.getCounts()` bez ładowania treści postów przy starcie).
+  - Pełne 4-stronne ramki jako nakładka `::after` (`border-radius: 12px`, `z-index: 990`) nad kartą posta (wcześniejszy `outline` chował się pod nieprzezroczystą kartą `z-index: 0`): zielona dla postów organicznych (`organic`), bursztynowa dla proponowanych (`suggested`) i czerwona dla reklam (`ad`), z przyciskami `Reklama · Ukryj ✕` / `Proponowane · Ukryj ✕`.
+  - Kompaktowy panel w rogu (liczniki `Rekl` / `Prop`, przycisk `⚙️`, `Historia`) oraz wysuwane menu ustawień `⚙️` z przełącznikami checkbox zastąpionymi w CSS przez emoji (`⬜` / `✅`):
+    - **Ramki** osobno dla: `Posty`, `Proponowane`, `Reklamy`
+    - **Przyciemnianie** (nakładane na treść karty `> div`, więc ramki i przyciski pozostają w pełni wyraźne) osobno dla: `Posty`, `Proponowane`, `Reklamy`
+    - **Ukrywanie i układ:** `Ukryj proponowane`, `Ukryj reklamy`, `Szeroki feed (900px)`
+  - Okno **Historia** z zakładkami filtrowania (**`Wszystkie / Posty / Proponowane / Reklamy`**), formatem daty i godziny (`DD.MM HH:MM`), **doczytywaniem porcji po 30 wpisów prosto z IndexedDB** (infinite scroll po kursorze) oraz **Virtual DOM** (stała liczba węzłów DOM). Eksporty `.md` i `.json` pobierają komplet pasujących wpisów przez `db.getAllFiltered()`.
+  - Auto-rozwijanie obejmuje również polski przycisk `Wyświetl więcej`.
+  - Panel wyświetla trwałe liczniki z historii (`Rekl: X · Prop: Y`) zamiast liczby aktualnie zamontowanych węzłów DOM.
+  - Ponowna klasyfikacja postu wcześniej oznaczonego jako `organic`, jeśli późniejsza hydracja DOM ujawni reklamę lub post proponowany (z aktualizacją wpisu w IndexedDB).
+
+> **Wskazówka (cache Tampermonkey):** Jeśli po zmianach w plikach lokalnych i odświeżeniu strony (`F5`) Tampermonkey nadal uruchamia starą wersję `@require`, w ustawieniach Tampermonkey ustaw **Ustawienia → Zewnętrzne → Interwał aktualizacji: Zawsze** (*Settings → Externals → Update Interval: Always*) lub ponownie zapisz skrypt-loader.
