@@ -8,7 +8,7 @@ Modularny zestaw narzędzi Tampermonkey dla `https://www.facebook.com/*`.
 - **Trwała historia w IndexedDB (`db.js`)** — przechowuje mijane posty w bazie `FBPowerSuiteDB` (store `posts`) wraz z typem (`organic`, `suggested`, `ad`).
 - **Klasyfikator postów (`classifier.js`)** — wybiera kontenery postów (`[data-virtualized="false"]` bez Relacji), klasyfikuje reklamy i posty proponowane oraz wyciąga autora, treść i link.
 - **Wideo i linki (`media-links.js`)** — czyści linki z `l.facebook.com` i parametru `fbclid`, blokuje autoplay wideo oraz dodaje przyciski prędkości `1x / 1.5x / 2x`.
-- **Interfejs i eksport (`ui.js`)** — pływający panel w rogu, przełącznik trybu reklam (`Ramka / Ukryj / Wył`), przełącznik szerokiego feedu (`900px`), auto-rozwijanie `Zobacz więcej`, przycisk `MD` na poście, modal historii z wyszukiwarką, statystykami na żywo oraz eksportem do `.md` i `.json`.
+- **Interfejs i eksport (`ui.js`)** — kompaktowy panel z licznikami (`Rekl` / `Prop`), popup `⚙️` z niezależnymi przełącznikami ramek, przyciemniania, ukrywania i szerokiego feedu (`900px`), auto-rozwijanie (`Wyświetl więcej` / `Zobacz więcej` / `See more`), przycisk `MD` na poście oraz modal **Historia** z zakładkami filtrowania, stronicowaniem kursorem z IndexedDB, Virtual DOM, statystykami i eksportem do `.md` / `.json`.
 
 ## Struktura plików i kolejność ładowania
 
@@ -24,49 +24,55 @@ Plik `loader.user.js` spina wszystkie 5 modułów przez dyrektywy `@require`.
 
 ## Instalacja w Tampermonkey (Chrome)
 
-### 1. Włącz dostęp do lokalnych plików
+### 1. Instalacja jednym kliknięciem (GitHub Raw) — zalecana
 
-W Chrome wejdź na `chrome://extensions/` → **Tampermonkey** → **Szczegóły** → włącz **Zezwalaj na dostęp do adresów URL plików** (*Allow access to file URLs*).
+Mając zainstalowane rozszerzenie **Tampermonkey**, otwórz poniższy link **Raw** — przeglądarka automatycznie otworzy ekran instalacji i podepnie aktualizacje z repozytorium:
 
-### 2. Utwórz skrypt-loader
+- https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/loader.user.js
 
-W panelu Tampermonkey utwórz nowy skrypt, usuń domyślną zawartość i wklej całość z [loader.user.js](loader.user.js):
+Pełna zawartość [loader.user.js](loader.user.js):
 
 ```javascript
 // ==UserScript==
 // @name         FB Power Suite (Loader)
-// @namespace    browserScripts/facebook
-// @version      0.1.0
+// @namespace    https://github.com/tborowy/browserScripts
+// @version      0.2.0
 // @description  Modular Facebook feed toolkit (anti-refresh, ad/suggested classifier, IndexedDB history, stats, MD/JSON export, video controls, link cleaner)
 // @match        https://www.facebook.com/*
 // @run-at       document-start
 // @grant        none
-// @require      file:///path/to/browserScripts/facebook/anti-refresh.js
-// @require      file:///path/to/browserScripts/facebook/db.js
-// @require      file:///path/to/browserScripts/facebook/classifier.js
-// @require      file:///path/to/browserScripts/facebook/media-links.js
-// @require      file:///path/to/browserScripts/facebook/ui.js
-// ==/UserScript==
-
-// Podmień /path/to/browserScripts na lokalną ścieżkę do repozytorium
-// lub na https://raw.githubusercontent.com/tborowy/browserScripts/master.
-// Kolejność dyrektyw @require ma znaczenie: ui.js odczytuje moduły
-// z window.FBPS.{db, classifier, media} zarejestrowane przez poprzednie pliki.
-```
-
-Zapisz (`Ctrl+S`) i odśwież kartę Facebooka.
-
-### 3. Opcjonalnie: ładowanie z GitHub Raw (publiczne repozytorium)
-
-Jeśli opublikujesz repozytorium jako publiczne na GitHubie, możesz podmienić ścieżki `file://` w `@require` na `https://raw.githubusercontent.com/...` (do debugowania lepiej jednak pozostać przy `file://` ze względu na cache CDN i Tampermonkey):
-
-```javascript
+// @updateURL    https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/loader.user.js
+// @downloadURL  https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/loader.user.js
 // @require      https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/anti-refresh.js
 // @require      https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/db.js
 // @require      https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/classifier.js
 // @require      https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/media-links.js
 // @require      https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/ui.js
+// ==/UserScript==
+
+// Kolejność dyrektyw @require ma znaczenie: ui.js odczytuje moduły
+// z window.FBPS.{db, classifier, media} zarejestrowane przez poprzednie pliki.
+// Do lokalnego debugowania bez cache CDN podmień prefiks
+// https://raw.githubusercontent.com/tborowy/browserScripts/master
+// na file:///path/to/browserScripts.
 ```
+
+### 2. Tryb deweloperski (lokalne pliki `file://`)
+
+Do pracy nad skryptami bez cache'u CDN GitHuba:
+
+1. W Chrome wejdź na `chrome://extensions/` → **Tampermonkey** → **Szczegóły** → włącz **Zezwalaj na dostęp do adresów URL plików** (*Allow access to file URLs*).
+2. Utwórz w Tampermonkey skrypt z zawartością `loader.user.js`, usuń linie `@updateURL` / `@downloadURL` i podmień prefiks w `@require` na swoją lokalną ścieżkę:
+
+```javascript
+// @require      file:///path/to/browserScripts/facebook/anti-refresh.js
+// @require      file:///path/to/browserScripts/facebook/db.js
+// @require      file:///path/to/browserScripts/facebook/classifier.js
+// @require      file:///path/to/browserScripts/facebook/media-links.js
+// @require      file:///path/to/browserScripts/facebook/ui.js
+```
+
+3. Zapisz (`Ctrl+S`) i odśwież kartę Facebooka (`F5`).
 
 ## Poprawki z debugowania na żywo
 
@@ -76,6 +82,8 @@ Jeśli opublikujesz repozytorium jako publiczne na GitHubie, możesz podmienić 
   - `getPosts()` wymaga obecności `[data-ad-rendering-role="profile_name"]` i odrzuca zagnieżdżone duplikaty oraz widgety (`Osoby, które możesz znać`, `Rolki`, `Relacje`).
   - Czysta ekstrakcja autora z pierwszego niepustego `<a>` w `profile_name` (bez tooltipu weryfikacji i `· Obserwuj`).
   - Zachowanie kluczowych parametrów URL (`fbid`, `story_fbid`, `id`, `v`, `set`, `product_id`) w `cleanPostUrl()`, dzięki czemu posty ze zdjęciami nie są gubione jako duplikaty `/photo/`.
+- **`media-links.js`:**
+  - Naprawione natychmiastowe pauzowanie filmów po kliknięciu Play — blokada autoplay śledzi teraz zaufaną intencję użytkownika (`e.isTrusted`) globalnie w fazie capture na `document` (przyciski Play na Facebooku znajdują się poza `vid.parentElement`, a `<video>` może montować się chwilę po kliknięciu miniatury).
 - **`db.js`:**
   - `FBPowerSuiteDB` w wersji **3** (migracja bez utraty danych) z indeksami `timestamp`, `type` oraz złożonym `type_timestamp`.
   - Lekkie metody `getCounts()`, `has(key)`, `get(key)`, stronicowanie kursorem `getPage({ type, beforeTimestamp, excludeKeys, limit: 30, query })` oraz `getAllFiltered()` na potrzeby pełnego eksportu `.md`/`.json`.
