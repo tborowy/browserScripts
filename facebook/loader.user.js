@@ -1,11 +1,13 @@
 // ==UserScript==
 // @name         FB Power Suite (Loader)
 // @namespace    https://github.com/tborowy/browserScripts
-// @version      0.2.0
+// @version      0.3.0
 // @description  Modular Facebook feed toolkit (anti-refresh, ad/suggested classifier, IndexedDB history, stats, MD/JSON export, video controls, link cleaner)
 // @match        https://www.facebook.com/*
 // @run-at       document-start
-// @grant        none
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        unsafeWindow
 // @updateURL    https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/loader.user.js
 // @downloadURL  https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/loader.user.js
 // @require      https://raw.githubusercontent.com/tborowy/browserScripts/master/facebook/anti-refresh.js

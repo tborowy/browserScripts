@@ -13,30 +13,54 @@
       { key: 'hideAds',         storageKey: 'fb_ps_hide_ads',    dataAttr: 'fbHideAds',    defaultVal: false },
       { key: 'wideFeed',        storageKey: 'fb_ps_wide',        dataAttr: 'fbWide',       defaultVal: true },
     ];
+    const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
+    const gmGet = (k, fallback = null) => {
+      if (!hasGM) return fallback;
+      try { return GM_getValue(k, fallback); } catch { return fallback; }
+    };
+    const gmSet = (k, v) => {
+      if (!hasGM) return;
+      try { GM_setValue(k, v); } catch {}
+    };
+    const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+    const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+
+    const PREFS_GM_KEY = 'fb_ps_prefs';
+    const gmPrefs = gmGet(PREFS_GM_KEY, null);
     const prefs = {};
     PREF_DEFS.forEach(({ key, storageKey, defaultVal }) => {
-      const saved = localStorage.getItem(storageKey);
-      prefs[key] = saved === null ? defaultVal : saved === '1';
+      if (gmPrefs && typeof gmPrefs[key] === 'boolean') {
+        prefs[key] = gmPrefs[key];
+      } else {
+        const saved = lsGet(storageKey);
+        prefs[key] = saved === null ? defaultVal : saved === '1';
+      }
     });
 
     const COUNTS_CACHE_KEY = 'fb_ps_counts_cache';
     const PAGE_SIZE = 30;
+    const EMPTY_COUNTS = () => ({
+      total: 0, organic: 0, suggested: 0, ad: 0,
+      dupPosts: 0, dupTotal: 0, dupOrganic: 0, dupSuggested: 0, dupAd: 0
+    });
+    const dupCountKey = (t) => (t === 'organic' ? 'dupOrganic' : t === 'suggested' ? 'dupSuggested' : t === 'ad' ? 'dupAd' : null);
     const loadCachedCounts = () => {
       try {
-        const raw = JSON.parse(localStorage.getItem(COUNTS_CACHE_KEY) || '{}');
-        return {
-          total: Number(raw.total) || 0,
-          organic: Number(raw.organic) || 0,
-          suggested: Number(raw.suggested) || 0,
-          ad: Number(raw.ad) || 0
-        };
+        const fromGm = gmGet(COUNTS_CACHE_KEY, null);
+        const raw = fromGm && typeof fromGm === 'object'
+          ? fromGm
+          : JSON.parse(lsGet(COUNTS_CACHE_KEY) || '{}');
+        const out = EMPTY_COUNTS();
+        Object.keys(out).forEach((k) => { out[k] = Number(raw[k]) || 0; });
+        return out;
       } catch {
-        return { total: 0, organic: 0, suggested: 0, ad: 0 };
+        return EMPTY_COUNTS();
       }
     };
     let counts = loadCachedCounts();
     const saveCountsCache = () => {
-      try { localStorage.setItem(COUNTS_CACHE_KEY, JSON.stringify(counts)); } catch {}
+      gmSet(COUNTS_CACHE_KEY, { ...counts });
+      lsSet(COUNTS_CACHE_KEY, JSON.stringify(counts));
     };
     const sessionSeenKeys = new Set();
     const pendingKeys = new Set();
@@ -167,6 +191,10 @@
       .fb-ps-dot.ad { background: #ff2a2a; }
       .fb-ps-stats-bar { display: flex; height: 5px; border-radius: 999px; overflow: hidden; background: #3a3b3c; }
       .fb-ps-stats-bar > div { height: 100%; transition: width 0.25s ease; }
+      .fb-ps-dup-row {
+        display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+        color: #b0b3b8; font-size: 10.5px; border-top: 1px solid #303234; padding-top: 4px;
+      }
 
       #fb-ps-hist-filters {
         display: flex; gap: 5px; padding: 6px 8px; background: #1c1e21;
@@ -205,6 +233,10 @@
       .fb-ps-badge.ad { background: #ff2a2a; color: #fff; }
       .fb-ps-badge.suggested { background: #f59e0b; color: #000; }
       .fb-ps-badge.organic { background: #22c55e; color: #000; }
+      .fb-ps-dup-badge {
+        font-size: 10px; padding: 1px 5px; border-radius: 999px; font-weight: 700;
+        background: #3b3f5c; color: #c7d2fe; flex-shrink: 0; cursor: help;
+      }
       .fb-ps-hist-text {
         color: #e4e6eb; word-break: break-word; font-size: 12px; line-height: 1.38;
         display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
@@ -243,7 +275,7 @@
     const panel = document.createElement('div');
     panel.id = 'fb-ps-panel';
     panel.innerHTML = `
-      <span>Rekl: <b id="fb-ps-ad-count">${counts.ad}</b> · Prop: <b id="fb-ps-sugg-count">${counts.suggested}</b></span>
+      <span id="fb-ps-counts">Rekl: <b id="fb-ps-ad-count">${counts.ad}</b> · Prop: <b id="fb-ps-sugg-count">${counts.suggested}</b> · Powt: <b id="fb-ps-dup-count">${counts.dupTotal}</b></span>
       <button id="fb-ps-settingsbtn" title="Ustawienia wyświetlania">⚙️</button>
       <button id="fb-ps-histbtn">Historia (${counts.total})</button>
     `;
@@ -279,6 +311,41 @@
     `;
     document.body.appendChild(settingsMenu);
 
+    const syncSettingsUI = () => {
+      settingsMenu.querySelectorAll('.fb-ps-toggle-cb').forEach((cb) => {
+        cb.checked = Boolean(prefs[cb.dataset.pref]);
+      });
+    };
+    const savePrefs = () => {
+      const snapshot = { ...prefs };
+      gmSet(PREFS_GM_KEY, snapshot);
+      db.setMeta('prefs', snapshot).catch(() => {});
+      PREF_DEFS.forEach(({ key, storageKey }) => {
+        lsSet(storageKey, prefs[key] ? '1' : '0');
+      });
+    };
+
+    // Jeśli brak zapisanych ustawień w GM (np. pierwszy start po zmianie @grant lub loader @grant none),
+    // wczytaj trwały fallback z IndexedDB (store "meta") i zsynchronizuj z GM / localStorage.
+    if (!gmPrefs || typeof gmPrefs !== 'object') {
+      db.getMeta('prefs').then((saved) => {
+        if (saved && typeof saved === 'object') {
+          PREF_DEFS.forEach(({ key }) => {
+            if (typeof saved[key] === 'boolean') prefs[key] = saved[key];
+          });
+          applyFlags();
+          syncSettingsUI();
+          gmSet(PREFS_GM_KEY, { ...prefs });
+          PREF_DEFS.forEach(({ key, storageKey }) => {
+            lsSet(storageKey, prefs[key] ? '1' : '0');
+          });
+        } else {
+          const hasAnyLS = PREF_DEFS.some(({ storageKey }) => lsGet(storageKey) !== null);
+          if (hasAnyLS) savePrefs();
+        }
+      }).catch(() => {});
+    }
+
     const modal = document.createElement('div');
     modal.id = 'fb-ps-hist-modal';
     modal.innerHTML = `
@@ -295,6 +362,7 @@
         <button class="fb-ps-filter-btn" data-filter="organic"><span class="fb-ps-dot organic"></span>Posty</button>
         <button class="fb-ps-filter-btn" data-filter="suggested"><span class="fb-ps-dot suggested"></span>Proponowane</button>
         <button class="fb-ps-filter-btn" data-filter="ad"><span class="fb-ps-dot ad"></span>Reklamy</button>
+        <button class="fb-ps-filter-btn" data-filter="duplicates">🔁 Powtórki</button>
       </div>
       <div id="fb-ps-hist-list">
         <div id="fb-ps-hist-spacer">
@@ -347,7 +415,11 @@
 
     const getQuery = () => histSearch.value.trim().toLowerCase();
     const matchesFilter = (h, q = getQuery()) => {
-      if (histTypeFilter !== 'all' && h.type !== histTypeFilter) return false;
+      if (histTypeFilter === 'duplicates') {
+        if ((h.seenCount || 1) <= 1) return false;
+      } else if (histTypeFilter !== 'all' && h.type !== histTypeFilter) {
+        return false;
+      }
       if (!q) return true;
       return `${h.author || ''} ${h.text || ''} ${h.type || ''}`.toLowerCase().includes(q);
     };
@@ -360,14 +432,25 @@
     };
 
     const updatePanel = () => {
+      const impressions = counts.total + counts.dupTotal;
+      const dupPct = impressions ? ((counts.dupTotal / impressions) * 100).toFixed(1) : '0.0';
       panel.querySelector('#fb-ps-ad-count').textContent = counts.ad;
       panel.querySelector('#fb-ps-sugg-count').textContent = counts.suggested;
+      panel.querySelector('#fb-ps-dup-count').textContent = counts.dupTotal;
+      panel.querySelector('#fb-ps-counts').title = `Powtórki: ${counts.dupTotal} (${dupPct}% z ${impressions} wyświetleń) · Unikalne powtarzające się posty: ${counts.dupPosts}`;
       panel.querySelector('#fb-ps-histbtn').textContent = `Historia (${counts.total})`;
     };
 
     const renderStats = () => {
       const total = counts.total;
       const pct = (n) => (total ? ((n / total) * 100).toFixed(1) : '0.0');
+      const impressions = counts.total + counts.dupTotal;
+      const impPct = (d, u) => {
+        const sum = d + u;
+        return sum ? ((d / sum) * 100).toFixed(1) : '0.0';
+      };
+      const dupPct = impPct(counts.dupTotal, counts.total);
+      const dupTooltip = `Udział powtórek w wyświetleniach per kategoria — Org: ${impPct(counts.dupOrganic, counts.organic)}%, Prop: ${impPct(counts.dupSuggested, counts.suggested)}%, Rekl: ${impPct(counts.dupAd, counts.ad)}% (unikalnych postów powtórzonych ≥2×: ${counts.dupPosts})`;
       modal.querySelector('#fb-ps-hist-stats').innerHTML = `
         <div class="fb-ps-stats-row">
           <span class="fb-ps-stat-item"><span class="fb-ps-dot organic"></span>Organiczne: <b>${counts.organic}</b> (${pct(counts.organic)}%)</span>
@@ -379,12 +462,20 @@
           <div style="width:${pct(counts.suggested)}%;background:#f59e0b;"></div>
           <div style="width:${pct(counts.ad)}%;background:#ff2a2a;"></div>
         </div>
+        <div class="fb-ps-dup-row" title="${escHtml(dupTooltip)}">
+          <span>🔁 Powtórki: <b>${counts.dupTotal}</b> (${dupPct}% z ${impressions} wyśw.)</span>
+          <span>Org: <b>${counts.dupOrganic}</b> · Prop: <b>${counts.dupSuggested}</b> · Rekl: <b>${counts.dupAd}</b></span>
+        </div>
       `;
     };
 
     const updateFooter = (domCount) => {
       const q = getQuery();
-      const targetTotal = q ? null : (histTypeFilter === 'all' ? counts.total : counts[histTypeFilter]);
+      const targetTotal = q
+        ? null
+        : (histTypeFilter === 'duplicates'
+            ? counts.dupPosts
+            : (histTypeFilter === 'all' ? counts.total : counts[histTypeFilter]));
       const loadedLabel = `${loadedItems.length}${hasMore ? '+' : ''}`;
       const rightSuffix = isLoadingPage
         ? ' · ładowanie…'
@@ -422,11 +513,23 @@
         const safeText = escHtml(h.text);
         const safeTitle = escHtml((h.text || '').slice(0, 500));
         const safeLink = h.link ? escHtml(h.link) : '';
+        const seenCount = h.seenCount || 1;
+        let dupBadgeHtml = '';
+        if (seenCount > 1) {
+          const rawList = Array.isArray(h.seenAt) && h.seenAt.length
+            ? h.seenAt
+            : [h.firstSeen || h.timestamp];
+          const formatted = rawList.slice().reverse().slice(0, 15).map((ts) => formatDateTime(ts, ''));
+          if (rawList.length > 15) formatted.push(`… (+${rawList.length - 15})`);
+          const seenTooltip = `Widziany ${seenCount} razy:\n${formatted.join('\n')}`;
+          dupBadgeHtml = `<span class="fb-ps-dup-badge" title="${escHtml(seenTooltip)}">×${seenCount}</span>`;
+        }
         return `
           <div class="fb-ps-hist-item">
             <div class="fb-ps-hist-meta">
               <span class="fb-ps-hist-meta-left">
                 <span class="fb-ps-badge ${escHtml(h.type)}">${typeLabels[h.type] || escHtml(h.type)}</span>
+                ${dupBadgeHtml}
                 <span>${escHtml(dt)}</span>
                 <span>·</span>
                 <span class="fb-ps-hist-author" title="${safeAuthor}">${safeAuthor}</span>
@@ -542,8 +645,8 @@
       const def = PREF_DEFS.find((d) => d.key === cb.dataset.pref);
       if (!def) return;
       prefs[def.key] = cb.checked;
-      localStorage.setItem(def.storageKey, cb.checked ? '1' : '0');
       applyFlags();
+      savePrefs();
     });
     document.addEventListener('click', (e) => {
       if (settingsMenu.classList.contains('open') && !settingsMenu.contains(e.target) && e.target !== settingsBtn) {
@@ -579,7 +682,7 @@
       if (!confirm('Usunąć całą historię z IndexedDB?')) return;
       await db.clear();
       loadGen++;
-      counts = { total: 0, organic: 0, suggested: 0, ad: 0 };
+      counts = EMPTY_COUNTS();
       saveCountsCache();
       sessionSeenKeys.clear();
       loadedItems = [];
@@ -595,7 +698,18 @@
       const items = await db.getAllFiltered({ type: histTypeFilter, query: getQuery() });
       if (!items.length) return;
       const d = new Date().toISOString().slice(0, 10);
-      const md = [`# Historia Facebook (${d})`, '', ...items.map((h) => `## [${h.type.toUpperCase()}] ${h.author} (${h.timestamp})\n\n${h.text}${h.link ? `\n\n[Źródło](${h.link})` : ''}\n\n---`)].join('\n');
+      const md = [
+        `# Historia Facebook (${d})`,
+        '',
+        ...items.map((h) => {
+          const sc = h.seenCount || 1;
+          const countTag = sc > 1 ? ` (×${sc})` : '';
+          const seenLine = sc > 1 && Array.isArray(h.seenAt) && h.seenAt.length
+            ? `\n\nWystąpienia (${sc}): ${h.seenAt.map((ts) => formatDateTime(ts, ts)).join(', ')}`
+            : '';
+          return `## [${h.type.toUpperCase()}]${countTag} ${h.author} (${h.timestamp})\n\n${h.text}${seenLine}${h.link ? `\n\n[Źródło](${h.link})` : ''}\n\n---`;
+        })
+      ].join('\n');
       download(md, `fb-historia-${d}.md`, 'text/markdown;charset=utf-8');
     };
     modal.querySelector('#fb-ps-exp-json').onclick = async () => {
@@ -608,7 +722,9 @@
       if (!btn) return;
       const key = decodeURIComponent(btn.dataset.key);
       const localItem = loadedItems.find((h) => h.key === key);
-      const itemType = localItem ? localItem.type : (await db.get(key))?.type;
+      const item = localItem || (await db.get(key));
+      const itemType = item?.type;
+      const extra = Math.max(0, (item?.seenCount || 1) - 1);
       await db.del(key);
       loadedItems = loadedItems.filter((h) => h.key !== key);
       loadedKeySet.delete(key);
@@ -616,6 +732,12 @@
       counts.total = Math.max(0, counts.total - 1);
       if (itemType && counts[itemType] !== undefined) {
         counts[itemType] = Math.max(0, counts[itemType] - 1);
+      }
+      if (extra > 0) {
+        counts.dupPosts = Math.max(0, counts.dupPosts - 1);
+        counts.dupTotal = Math.max(0, counts.dupTotal - extra);
+        const dk = dupCountKey(itemType);
+        if (dk) counts[dk] = Math.max(0, counts[dk] - extra);
       }
       saveCountsCache();
       updatePanel();
@@ -691,10 +813,17 @@
               const existing = await db.get(histKey);
               if (existing && existing.type !== type) {
                 const oldType = existing.type;
+                const extra = Math.max(0, (existing.seenCount || 1) - 1);
                 existing.type = type;
                 await db.put(existing);
                 if (counts[oldType] !== undefined) counts[oldType] = Math.max(0, counts[oldType] - 1);
                 if (counts[type] !== undefined) counts[type]++;
+                if (extra > 0) {
+                  const oldDk = dupCountKey(oldType);
+                  const newDk = dupCountKey(type);
+                  if (oldDk) counts[oldDk] = Math.max(0, counts[oldDk] - extra);
+                  if (newDk) counts[newDk] += extra;
+                }
                 saveCountsCache();
                 updatePanel();
                 const local = loadedItems.find((h) => h.key === histKey);
@@ -717,16 +846,21 @@
             post.dataset.fbHistKey = key;
             if (!sessionSeenKeys.has(key) && !pendingKeys.has(key)) {
               pendingKeys.add(key);
-              const entry = {
-                key, type, author, text, link,
-                timestamp: new Date().toISOString(),
-                time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-              };
+              const nowIso = new Date().toISOString();
+              const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
               (async () => {
                 try {
-                  const exists = await db.has(key);
+                  const existing = await db.get(key);
                   sessionSeenKeys.add(key);
-                  if (!exists) {
+                  if (!existing) {
+                    const entry = {
+                      key, type, author, text, link,
+                      timestamp: nowIso,
+                      firstSeen: nowIso,
+                      time: nowTime,
+                      seenCount: 1,
+                      seenAt: [nowIso]
+                    };
                     await db.put(entry);
                     counts.total++;
                     if (counts[type] !== undefined) counts[type]++;
@@ -741,6 +875,40 @@
                         histRevision++;
                         renderVirtualSlice(true);
                       }
+                    }
+                  } else {
+                    const prevCount = existing.seenCount || 1;
+                    const firstSeen = existing.firstSeen || existing.timestamp || nowIso;
+                    const prevSeenAt = Array.isArray(existing.seenAt) && existing.seenAt.length
+                      ? existing.seenAt
+                      : [firstSeen];
+                    existing.firstSeen = firstSeen;
+                    existing.seenCount = prevCount + 1;
+                    existing.timestamp = nowIso;
+                    existing.time = nowTime;
+                    existing.seenAt = [...prevSeenAt, nowIso].slice(-200);
+                    if (text && text.length > (existing.text || '').length) existing.text = text;
+                    if (link && !existing.link) existing.link = link;
+                    await db.put(existing);
+                    counts.dupTotal++;
+                    if (prevCount === 1) counts.dupPosts++;
+                    const dk = dupCountKey(existing.type);
+                    if (dk) counts[dk]++;
+                    saveCountsCache();
+                    updatePanel();
+                    if (modal.classList.contains('open')) {
+                      renderStats();
+                      const wasLoaded = loadedKeySet.has(key);
+                      if (wasLoaded) loadedItems = loadedItems.filter((h) => h.key !== key);
+                      if (matchesFilter(existing)) {
+                        loadedKeySet.add(key);
+                        loadedItems.unshift(existing);
+                        if (!wasLoaded && histList.scrollTop > 0) histList.scrollTop += ITEM_STRIDE;
+                      } else if (wasLoaded) {
+                        loadedKeySet.delete(key);
+                      }
+                      histRevision++;
+                      renderVirtualSlice(true);
                     }
                   }
                 } catch {} finally {

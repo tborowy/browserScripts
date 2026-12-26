@@ -4,9 +4,9 @@ Instrukcje i niezmienniki techniczne dla modularnych skryptów Facebooka (`https
 
 ## Architektura i kolejność ładowania
 
-Moduły dzielą przestrzeń nazw `window.FBPS`. Kolejność `@require` w [`loader.user.js`](loader.user.js) jest obowiązkowa:
+Moduły dzielą przestrzeń nazw `window.FBPS`. Kolejność `@require` w [`loader.user.js`](loader.user.js) jest obowiązkowa (`@grant GM_getValue`, `GM_setValue`, `unsafeWindow`):
 
-1. `anti-refresh.js` — `document-start`, nadpisuje `visibilityState` / `hidden` i blokuje `visibilitychange`, `blur`, `focus`.
+1. `anti-refresh.js` — `document-start`, używa `unsafeWindow` (z fallbackiem do `window` dla `@grant none`), nadpisuje `visibilityState` / `hidden` na prawdziwym `document` strony i blokuje `visibilitychange`, `blur`, `focus`.
 2. `db.js` — rejestruje `window.FBPS.db` (IndexedDB `FBPowerSuiteDB`).
 3. `classifier.js` — rejestruje `window.FBPS.classifier` (`getPosts`, `classify`, `extract`).
 4. `media-links.js` — rejestruje `window.FBPS.media` (`cleanLinks`, `processVideos`) + globalne śledzenie intencji użytkownika dla wideo.
@@ -28,19 +28,24 @@ Moduły dzielą przestrzeń nazw `window.FBPS`. Kolejność `@require` w [`loade
 
 ## IndexedDB (`db.js`)
 
-- Baza: `FBPowerSuiteDB`, obecna wersja: **3**, object store: `posts` (`keyPath: 'key'`).
-- Indeksy: `timestamp`, `type`, złożony `type_timestamp` (`['type', 'timestamp']`).
+- Baza: `FBPowerSuiteDB`, obecna wersja: **5**, object store'y:
+  - `posts` (`keyPath: 'key'`) — historia postów i statystyki.
+  - `meta` (`keyPath: 'key'`) — trwałe metadane/fallback ustawień (`getMeta`/`setMeta`). **`db.clear()` czyści wyłącznie `posts`, nigdy `meta`.**
+- Indeksy na `posts`: `timestamp`, `type`, złożony `type_timestamp` (`['type', 'timestamp']`), `seenCount`.
+- Pola powtórek w rekordzie: `seenCount` (liczba wystąpień między sesjami; stare rekordy bez pola = `1`), `firstSeen` (data pierwszego zobaczenia), `seenAt` (tablica ISO dat wystąpień, maks. 200 ostatnich), a `timestamp` wskazuje ostatnie wyświetlenie (powtórka wraca na górę listy).
 - **Migracje zawsze bez utraty danych:** w `onupgradeneeded` używaj `e.target.transaction.objectStore(STORE)`, gdy store już istnieje.
-- **Nie wywołuj `db.getAll()` przy starcie `ui.js`** — powoduje to wielosekundowe `"0"` i ładuje całą bazę do RAM. Na starcie używaj `localStorage['fb_ps_counts_cache']` + `db.getCounts()`.
-- Historia używa stronicowania kursorem `db.getPage({ type, beforeTimestamp, excludeKeys, limit: 30, query })` (dokładne `hasMore` przez `limit + 1`, obsługa remisów `timestamp` przez `excludeKeys`). Eksporty `.md` / `.json` używają `db.getAllFiltered()`.
+- **Pułapka `localStorage` na Facebooku:** runtime Facebooka okresowo usuwa obce klucze z `window.localStorage`. Dlatego trwałe ustawienia (`prefs`) muszą żyć w pamięci wtyczki Tampermonkey (`GM_getValue` / `GM_setValue`) z fallbackiem do store'a `meta` w IndexedDB; `localStorage` służy wyłącznie jako szybki ciepły cache synchroniczny.
+- **Nie wywołuj `db.getAll()` przy starcie `ui.js`** — powoduje to wielosekundowe `"0"` i ładuje całą bazę do RAM. Na starcie używaj `GM_getValue('fb_ps_counts_cache')` / `localStorage` + `db.getCounts()` (statystyki powtórek są liczone kursorem wyłącznie po indeksie `seenCount >= 2`).
+- Historia używa stronicowania kursorem `db.getPage({ type, beforeTimestamp, excludeKeys, limit: 30, query })` (obsługuje `type: 'all' | 'organic' | 'suggested' | 'ad' | 'duplicates'`, dokładne `hasMore` przez `limit + 1`, obsługa remisów `timestamp` przez `excludeKeys`). Eksporty `.md` / `.json` używają `db.getAllFiltered()`.
 
 ## UI, ramki i Virtual DOM (`ui.js`)
 
 - **Ramki:** rysowane jako nakładka `::after` (`inset: 0`, `border-radius: 12px`, `border: 3px solid`, `z-index: 990`, `pointer-events: none`) z warunkiem `:has([data-ad-rendering-role="profile_name"])`.
   - **Nie zamieniaj na CSS `outline`** — `outline` chowa się pod nieprzezroczystą kartą posta Facebooka (`z-index: 0`) i widać go tylko na rogach.
 - **Przyciemnianie:** nakładaj na `[data-fb-type="..."] > div` (`opacity: 0.45`, na `:hover` `0.95`), żeby kolorowa ramka i przyciski akcji (`z-index: 999`) zachowywały pełne nasycenie.
-- **Panel i ustawienia:** kompaktowy panel (`Rekl` / `Prop`, `⚙️`, `Historia (N)`) + popup `⚙️` napędzany tablicą `PREF_DEFS` i checkboxami CSS z emoji (`⬜` / `✅`).
-- **Historia:** zakładki `all` / `organic` / `suggested` / `ad`, stała wysokość karty (`ITEM_HEIGHT = 92`, `ITEM_GAP = 6`, `ITEM_STRIDE = 98`, `OVERSCAN = 5`), Virtual DOM ze spacerem i `translateY`, infinite scroll blisko dołu listy oraz kompensacja `scrollTop += ITEM_STRIDE` przy dopisywaniu nowych postów w tle.
+- **Panel i ustawienia:** kompaktowy panel (`Rekl` / `Prop` / `Powt`, `⚙️`, `Historia (N)`) + popup `⚙️` napędzany tablicą `PREF_DEFS` i checkboxami CSS z emoji (`⬜` / `✅`).
+- **Historia:** zakładki `all` / `organic` / `suggested` / `ad` / `duplicates` (`🔁 Powtórki`), odznaka `×N` z tooltipem dat wystąpień (`seenAt`), wiersz statystyk powtórek (% wszystkich wyświetleń + rozbicie Org/Prop/Rekl), stała wysokość karty (`ITEM_HEIGHT = 92`, `ITEM_GAP = 6`, `ITEM_STRIDE = 98`, `OVERSCAN = 5`), Virtual DOM ze spacerem i `translateY`, infinite scroll blisko dołu listy oraz kompensacja `scrollTop += ITEM_STRIDE` przy dopisywaniu nowych postów w tle.
+- **Detekcja powtórek:** musi być bramkowana przez `sessionSeenKeys`, żeby wirtualizacja DOM Facebooka (scroll góra/dół w tej samej sesji) nie nabijała fałszywych duplikatów; powtórzony post z poprzedniej sesji aktualizuje `timestamp` (wraca na górę), `seenCount` i `seenAt`.
 - **Auto-rozwijanie:** obsługuje `Wyświetl więcej`, `Zobacz więcej`, `See more`.
 
 ## Wideo i linki (`media-links.js`)
